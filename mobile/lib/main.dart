@@ -1,7 +1,8 @@
 ﻿import 'package:flutter/material.dart';
-import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/main_shell.dart';
 import 'services/api_service.dart';
+import 'theme.dart';
 
 void main() => runApp(const StudyApp());
 
@@ -12,13 +13,14 @@ class StudyApp extends StatelessWidget {
     return MaterialApp(
       title: 'StudyApp',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
-      darkTheme: ThemeData(colorSchemeSeed: Colors.indigo, brightness: Brightness.dark, useMaterial3: true),
+      theme: buildTheme(Brightness.light),
+      darkTheme: buildTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
       home: FutureBuilder<bool>(
         future: ApiService.instance.hasToken(),
         builder: (c, snap) {
           if (!snap.hasData) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          return snap.data! ? const HomeScreen() : const LoginScreen();
+          return snap.data! ? const MainShell() : const LoginScreen();
         },
       ),
     );

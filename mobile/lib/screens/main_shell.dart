@@ -2,6 +2,7 @@
 import 'challenges_screen.dart';
 import 'history_screen.dart';
 import 'home_screen.dart';
+import 'planner_screen.dart';
 import 'profile_screen.dart';
 
 class MainShell extends StatefulWidget {
@@ -16,7 +17,13 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     // Pages reconstruites à chaque changement d'onglet : données toujours à jour (RG02)
-    final pages = const [HomeScreen(), ChallengesScreen(), HistoryScreen(), ProfileScreen()];
+    final pages = const [
+      HomeScreen(),
+      ChallengesScreen(),
+      PlannerScreen(),
+      HistoryScreen(),
+      ProfileScreen(),
+    ];
     return Scaffold(
       body: SafeArea(child: pages[_index]),
       bottomNavigationBar: NavigationBar(
@@ -25,6 +32,7 @@ class _MainShellState extends State<MainShell> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.timer_outlined), selectedIcon: Icon(Icons.timer), label: 'Étudier'),
           NavigationDestination(icon: Icon(Icons.emoji_events_outlined), selectedIcon: Icon(Icons.emoji_events), label: 'Défis'),
+          NavigationDestination(icon: Icon(Icons.event_note_outlined), selectedIcon: Icon(Icons.event_note), label: 'Planning'),
           NavigationDestination(icon: Icon(Icons.bar_chart_outlined), selectedIcon: Icon(Icons.bar_chart), label: 'Stats'),
           NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Profil'),
         ],

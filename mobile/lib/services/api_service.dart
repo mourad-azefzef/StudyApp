@@ -108,4 +108,19 @@ class ApiService {
       List<dynamic>.from(await _get('/api/leaderboard/weekly'));
   Future<Map<String, dynamic>> progress() async =>
       Map<String, dynamic>.from(await _get('/api/progress'));
+  // ---- Planificateur ----
+  Future<List<dynamic>> tasks() async => List<dynamic>.from(await _get('/api/tasks'));
+  Future<Map<String, dynamic>> addTask(Map<String, dynamic> body) =>
+      _postMap('/api/tasks', body);
+  Future<Map<String, dynamic>> updateTask(String id, Map<String, dynamic> body) async {
+    await _auth();
+    return Map<String, dynamic>.from((await _dio.put('/api/tasks/$id', data: body)).data);
+  }
+  Future<Map<String, dynamic>> completeTask(String id) =>
+      _postMap('/api/tasks/$id/complete');
+  Future<void> deleteTask(String id) async {
+    await _auth();
+    await _dio.delete('/api/tasks/$id');
+  }
 }
+

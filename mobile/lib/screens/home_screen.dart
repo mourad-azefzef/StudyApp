@@ -42,6 +42,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<String, dynamic>? _session;
   Map<String, dynamic>? _stats;
   List<dynamic> _subjects = [];
+  List<dynamic> _tasks = [];
+  String? _taskId;
   String _name = '';
   String? _subjectId;
   Timer? _ticker;
@@ -70,15 +72,18 @@ class _HomeScreenState extends State<HomeScreen> {
       final s = await _api.activeSession();
       final st = await _api.dashboard();
       final subs = await _api.subjects();
+      final tk = await _api.tasks();
       final p = await _api.profile();
       _apply(s);
       if (!mounted) return;
       setState(() {
         _stats = st;
         _subjects = subs;
+        _tasks = tk.where((t) => t['isDone'] != true).toList();
         _name = (p['firstName'] ?? '').toString();
         _error = null;
         if (s != null && s['subjectId'] != null) _subjectId = s['subjectId'];
+        if (s != null) _taskId = s['taskId'];
         if (s != null) _mode = s['mode'] as int;
       });
     } catch (_) {
@@ -130,7 +135,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (finished) {
         _apply(null);
         final st = await _api.dashboard();
-        if (mounted) setState(() { _stats = st; _display = 0; });
+        if (mounted) setState(() { _stats = st; _display = 0; _taskId = null; });
         _checkBadges();
       } else {
         _apply(s);
@@ -247,13 +252,39 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ActionChip(avatar: const Icon(Icons.add, size: 18), label: const Text('Matière'), onPressed: _addSubject),
             ]),
+            if (!active && _tasks.isNotEmpty) Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: DropdownButtonFormField<String?>(
+                value: _taskId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                    labelText: 'Tâche (optionnel)', prefixIcon: Icon(Icons.checklist)),
+                items: [
+                  const DropdownMenuItem<String?>(value: null, child: Text('Aucune')),
+                  for (final t in _tasks)
+                    DropdownMenuItem<String?>(
+                        value: t['id'].toString(),
+                        child: Text(t['title'].toString(), overflow: TextOverflow.ellipsis)),
+                ],
+                onChanged: (v) => setState(() => _taskId = v),
+              ),
+            ),
+            if (active && _taskId != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Chip(
+                  avatar: const Icon(Icons.checklist, size: 18),
+                  label: Text(_tasks.firstWhere((t) => t['id'].toString() == _taskId,
+                      orElse: () => {'title': 'Tâche'})['title'].toString()),
+                ),
+              ),
             if (active && _subjectId != null)
               Chip(avatar: const Icon(Icons.menu_book, size: 18),
                   label: Text(_subjects.firstWhere((s) => s['id'] == _subjectId, orElse: () => {'name': 'Matière'})['name'])),
             const SizedBox(height: 22),
             if (!active) SizedBox(width: double.infinity,
                 child: GradientButton(label: 'Démarrer', icon: Icons.play_arrow_rounded,
-                    onPressed: () => _run(() => _api.start(_mode, subjectId: _subjectId)))),
+                    onPressed: () => _run(() => _api.start(_mode, subjectId: _subjectId, taskId: _taskId)))),
             if (running) SizedBox(width: double.infinity,
                 child: GradientButton(label: 'Pause', icon: Icons.pause_rounded, onPressed: () => _run(_api.pause))),
             if (paused) SizedBox(width: double.infinity,
@@ -333,3 +364,4 @@ class _RingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _RingPainter old) => old.progress != progress || old.track != track;
 }
+

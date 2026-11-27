@@ -78,9 +78,9 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> start(int mode, {String? subjectId, int? targetSeconds}) =>
+  Future<Map<String, dynamic>> start(int mode, {String? subjectId, int? targetSeconds, String? taskId}) =>
       _postMap('/api/sessions/start',
-          {'mode': mode, 'subjectId': subjectId, 'targetSeconds': targetSeconds});
+          {'mode': mode, 'subjectId': subjectId, 'targetSeconds': targetSeconds, 'taskId': taskId});
   Future<Map<String, dynamic>> pause() => _postMap('/api/sessions/pause');
   Future<Map<String, dynamic>> resume() => _postMap('/api/sessions/resume');
   Future<Map<String, dynamic>> stop() => _postMap('/api/sessions/stop');
@@ -123,4 +123,5 @@ class ApiService {
     await _dio.delete('/api/tasks/$id');
   }
 }
+
 

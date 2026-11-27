@@ -1,8 +1,35 @@
 ﻿import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/api_service.dart';
 import '../theme.dart';
+import '../utils.dart';
+
+class _Phase {
+  final String label;
+  final bool isBreak;
+  final int length;
+  final int done;
+  final String key;
+  _Phase(this.label, this.isBreak, this.length, this.done, this.key);
+}
+
+// 4 x (25 min travail + 5 min pause), la 4e pause dure 15 min
+_Phase pomodoroPhase(int e) {
+  const work = 25 * 60, shortB = 5 * 60, longB = 15 * 60;
+  const cycle = 4 * work + 3 * shortB + longB;
+  final turn = e ~/ cycle;
+  var t = e % cycle;
+  for (var i = 0; i < 4; i++) {
+    if (t < work) return _Phase('Travail ${i + 1}/4', false, work, t, '$turn-$i-w');
+    t -= work;
+    final b = i == 3 ? longB : shortB;
+    if (t < b) return _Phase(i == 3 ? 'Longue pause' : 'Pause', true, b, t, '$turn-$i-b');
+    t -= b;
+  }
+  return _Phase('Travail 1/4', false, work, 0, '${turn + 1}-0-w');
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -22,10 +49,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int _baseElapsed = 0;
   int _display = 0;
   int _mode = 0;
-  bool _notified = false;
+  String? _phaseKey;
   String? _error;
-
-  static const int pomodoroSeconds = 25 * 60;
 
   @override
   void initState() {
@@ -35,7 +60,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
-  void dispose() { _ticker?.cancel(); super.dispose(); }
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
 
   Future<void> _load() async {
     try {
@@ -63,7 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _baseElapsed = (s?['elapsedSeconds'] ?? 0) as int;
     _syncedAt = DateTime.now();
     _display = _baseElapsed;
-    if (s == null) _notified = false;
+    _phaseKey = (s != null && s['mode'] == 1) ? pomodoroPhase(_baseElapsed).key : null;
     if (mounted) setState(() {});
   }
 
@@ -71,13 +99,29 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_session != null && _session!['status'] == 0) {
       final extra = DateTime.now().difference(_syncedAt).inSeconds;
       setState(() => _display = _baseElapsed + extra);
-      final target = _session!['targetSeconds'];
-      if (_mode == 1 && target != null && _display >= target && !_notified) {
-        _notified = true;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Pomodoro terminé ! Prends 5 minutes de pause.')));
+      if (_mode == 1) {
+        final p = pomodoroPhase(_display);
+        if (_phaseKey != null && p.key != _phaseKey) {
+          HapticFeedback.heavyImpact();
+          SystemSound.play(SystemSoundType.alert);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(p.isBreak ? '☕ Pause ! Respire un peu.' : '🔥 Au travail !')));
+        }
+        _phaseKey = p.key;
       }
     }
+  }
+
+  Future<void> _checkBadges() async {
+    try {
+      final p = await _api.progress();
+      final fresh = p['newlyUnlocked'] as List;
+      if (fresh.isNotEmpty && mounted) {
+        final txt = fresh.map((b) => '${b['icon']} ${b['name']} (+${b['rewardXp']} XP)').join('  ');
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            duration: const Duration(seconds: 5), content: Text('Nouveau badge : $txt')));
+      }
+    } catch (_) {}
   }
 
   Future<void> _run(Future<Map<String, dynamic>> Function() action, {bool finished = false}) async {
@@ -87,12 +131,13 @@ class _HomeScreenState extends State<HomeScreen> {
         _apply(null);
         final st = await _api.dashboard();
         if (mounted) setState(() { _stats = st; _display = 0; });
+        _checkBadges();
       } else {
         _apply(s);
       }
       if (mounted) setState(() => _error = null);
-    } catch (_) {
-      if (mounted) setState(() => _error = 'Action impossible (serveur ?).');
+    } catch (e) {
+      if (mounted) setState(() => _error = _api.errMsg(e, 'Action impossible (serveur ?).'));
     }
   }
 
@@ -119,19 +164,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  String _fmt(int sec) {
-    final h = sec ~/ 3600, m = (sec % 3600) ~/ 60, s = sec % 60;
-    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
-  }
-
-  String _short(int sec) {
-    final h = sec ~/ 3600, m = (sec % 3600) ~/ 60;
-    return h > 0 ? '${h}h ${m.toString().padLeft(2, '0')}' : '$m min';
-  }
-
   double _progress() {
-    final target = _session?['targetSeconds'];
-    if (target != null && target > 0) return _display / target;
+    if (_session != null && _mode == 1) {
+      final p = pomodoroPhase(_display);
+      return p.done / p.length;
+    }
     return (_display % 3600) / 3600;
   }
 
@@ -140,7 +177,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final running = _session != null && _session!['status'] == 0;
     final paused = _session != null && _session!['status'] == 1;
     final active = running || paused;
+    final pomo = active && _mode == 1;
+    final ph = pomo ? pomodoroPhase(_display) : null;
+    final shown = pomo ? ph!.length - ph.done : _display;
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final statusText = !active
+        ? 'Prêt'
+        : paused
+            ? 'En pause'
+            : pomo
+                ? ph!.label
+                : 'En étude';
+    final statusColor = paused ? Colors.orangeAccent : (pomo && ph!.isBreak ? Colors.lightGreenAccent : kAccent);
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -169,10 +217,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(_fmt(_display), style: const TextStyle(fontSize: 42, fontWeight: FontWeight.w800, letterSpacing: 1)),
+                  Text(clock(shown), style: const TextStyle(fontSize: 42, fontWeight: FontWeight.w800, letterSpacing: 1)),
                   const SizedBox(height: 4),
-                  Text(!active ? 'Prêt' : running ? 'En étude' : 'En pause',
-                      style: TextStyle(color: running ? kAccent : Colors.orangeAccent, fontWeight: FontWeight.w600)),
+                  Text(statusText, style: TextStyle(color: statusColor, fontWeight: FontWeight.w600)),
                 ]),
               ]),
             ),
@@ -189,7 +236,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             if (!active && _mode == 1)
               const Padding(padding: EdgeInsets.only(top: 8),
-                  child: Text('25 min de travail, puis 5 min de pause', style: TextStyle(fontSize: 12))),
+                  child: Text('25 min travail / 5 min pause, longue pause après 4 cycles', style: TextStyle(fontSize: 12))),
             const SizedBox(height: 18),
             if (!active) Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
               for (final s in _subjects)
@@ -206,8 +253,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 22),
             if (!active) SizedBox(width: double.infinity,
                 child: GradientButton(label: 'Démarrer', icon: Icons.play_arrow_rounded,
-                    onPressed: () => _run(() => _api.start(_mode,
-                        subjectId: _subjectId, targetSeconds: _mode == 1 ? pomodoroSeconds : null)))),
+                    onPressed: () => _run(() => _api.start(_mode, subjectId: _subjectId)))),
             if (running) SizedBox(width: double.infinity,
                 child: GradientButton(label: 'Pause', icon: Icons.pause_rounded, onPressed: () => _run(_api.pause))),
             if (paused) SizedBox(width: double.infinity,
@@ -224,9 +270,9 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 20),
         if (_stats != null) Row(children: [
-          Expanded(child: _StatTile(Icons.today, "Aujourd'hui", _short(_stats!['todaySeconds']))),
+          Expanded(child: _StatTile(Icons.today, "Aujourd'hui", hm(_stats!['todaySeconds']))),
           const SizedBox(width: 12),
-          Expanded(child: _StatTile(Icons.date_range, 'Semaine', _short(_stats!['weekSeconds']))),
+          Expanded(child: _StatTile(Icons.date_range, 'Semaine', hm(_stats!['weekSeconds']))),
           const SizedBox(width: 12),
           Expanded(child: _StatTile(Icons.local_fire_department, 'Série', '${_stats!['currentStreakDays']} j')),
         ]),
@@ -287,5 +333,3 @@ class _RingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _RingPainter old) => old.progress != progress || old.track != track;
 }
-
-

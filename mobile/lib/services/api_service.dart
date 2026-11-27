@@ -23,21 +23,36 @@ class ApiService {
   Future<bool> hasToken() async => (await _storage.read(key: 'token')) != null;
   Future<void> logout() => _storage.delete(key: 'token');
 
-  String _err(DioException e, String fallback) {
-    final d = e.response?.data;
-    if (d is Map && d['message'] != null) return d['message'].toString();
-    if (e.response?.statusCode == 400) return 'Vérifie les champs (mot de passe : 8 caractères minimum).';
+  // Message d'erreur lisible pour l'interface
+  String errMsg(Object e, [String fallback = 'Action impossible.']) {
+    if (e is DioException) {
+      final d = e.response?.data;
+      if (d is Map && d['message'] != null) return d['message'].toString();
+      if (e.response?.statusCode == 400) return 'Vérifie les champs saisis.';
+    }
     return fallback;
   }
 
+  Future<dynamic> _get(String path, {Map<String, dynamic>? q}) async {
+    await _auth();
+    return (await _dio.get(path, queryParameters: q)).data;
+  }
+
+  Future<dynamic> _send(String path, [Object? data]) async {
+    await _auth();
+    return (await _dio.post(path, data: data)).data;
+  }
+
+  Future<Map<String, dynamic>> _postMap(String path, [Object? data]) async =>
+      Map<String, dynamic>.from(await _send(path, data));
+
   Future<String?> login(String email, String password) async {
     try {
-      final r = await _dio.post('/api/auth/login',
-          data: {'email': email, 'password': password});
+      final r = await _dio.post('/api/auth/login', data: {'email': email, 'password': password});
       await _storage.write(key: 'token', value: r.data['token']);
       return null;
-    } on DioException catch (e) {
-      return _err(e, 'Connexion impossible au serveur.');
+    } catch (e) {
+      return errMsg(e, 'Connexion impossible au serveur.');
     }
   }
 
@@ -46,60 +61,51 @@ class ApiService {
       final r = await _dio.post('/api/auth/register', data: body);
       await _storage.write(key: 'token', value: r.data['token']);
       return null;
-    } on DioException catch (e) {
-      return _err(e, 'Inscription impossible.');
+    } catch (e) {
+      return errMsg(e, 'Inscription impossible.');
     }
   }
 
-  Future<Map<String, dynamic>> profile() async {
-    await _auth();
-    final r = await _dio.get('/api/users/profile');
-    return Map<String, dynamic>.from(r.data);
-  }
+  Future<Map<String, dynamic>> profile() async =>
+      Map<String, dynamic>.from(await _get('/api/users/profile'));
 
   Future<Map<String, dynamic>?> activeSession() async {
-    await _auth();
     try {
-      final r = await _dio.get('/api/sessions/active');
-      return Map<String, dynamic>.from(r.data);
+      return Map<String, dynamic>.from(await _get('/api/sessions/active'));
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) return null;
       rethrow;
     }
   }
 
-  Future<Map<String, dynamic>> _post(String path, [Object? data]) async {
-    await _auth();
-    final r = await _dio.post(path, data: data);
-    return Map<String, dynamic>.from(r.data);
-  }
-
-  Future<Map<String, dynamic>> start(int mode,
-          {String? subjectId, int? targetSeconds}) =>
-      _post('/api/sessions/start',
+  Future<Map<String, dynamic>> start(int mode, {String? subjectId, int? targetSeconds}) =>
+      _postMap('/api/sessions/start',
           {'mode': mode, 'subjectId': subjectId, 'targetSeconds': targetSeconds});
-  Future<Map<String, dynamic>> pause() => _post('/api/sessions/pause');
-  Future<Map<String, dynamic>> resume() => _post('/api/sessions/resume');
-  Future<Map<String, dynamic>> stop() => _post('/api/sessions/stop');
+  Future<Map<String, dynamic>> pause() => _postMap('/api/sessions/pause');
+  Future<Map<String, dynamic>> resume() => _postMap('/api/sessions/resume');
+  Future<Map<String, dynamic>> stop() => _postMap('/api/sessions/stop');
 
-  Future<List<dynamic>> history() async {
-    await _auth();
-    final r = await _dio.get('/api/sessions/history', queryParameters: {'take': 100});
-    return List<dynamic>.from(r.data);
-  }
+  Future<List<dynamic>> history() async =>
+      List<dynamic>.from(await _get('/api/sessions/history', q: {'take': 100}));
 
-  Future<Map<String, dynamic>> dashboard() async {
-    await _auth();
-    final r = await _dio.get('/api/statistics/dashboard');
-    return Map<String, dynamic>.from(r.data);
-  }
+  Future<Map<String, dynamic>> dashboard() async =>
+      Map<String, dynamic>.from(await _get('/api/statistics/dashboard'));
 
-  Future<List<dynamic>> subjects() async {
-    await _auth();
-    final r = await _dio.get('/api/subjects');
-    return List<dynamic>.from(r.data);
-  }
-
+  Future<List<dynamic>> subjects() async => List<dynamic>.from(await _get('/api/subjects'));
   Future<Map<String, dynamic>> addSubject(String name) =>
-      _post('/api/subjects', {'name': name});
+      _postMap('/api/subjects', {'name': name});
+
+  // ---- Phase 2 ----
+  Future<List<dynamic>> challenges() async => List<dynamic>.from(await _get('/api/challenges'));
+  Future<Map<String, dynamic>> createChallenge(Map<String, dynamic> body) =>
+      _postMap('/api/challenges', body);
+  Future<Map<String, dynamic>> joinChallenge(String id) => _postMap('/api/challenges/$id/join');
+  Future<Map<String, dynamic>> joinByCode(String code) =>
+      _postMap('/api/challenges/join-by-code', {'code': code});
+  Future<Map<String, dynamic>> ranking(String id) async =>
+      Map<String, dynamic>.from(await _get('/api/challenges/$id/ranking'));
+  Future<List<dynamic>> weekly() async =>
+      List<dynamic>.from(await _get('/api/leaderboard/weekly'));
+  Future<Map<String, dynamic>> progress() async =>
+      Map<String, dynamic>.from(await _get('/api/progress'));
 }

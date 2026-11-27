@@ -12,6 +12,7 @@ builder.Services.AddDbContext<AppDbContext>(o =>
     o.UseNpgsql("Host=localhost;Database=study;Username=study;Password=study_dev"));
 
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<ProgressService>();
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -56,6 +57,11 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    await ProgressService.SeedAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+}
+
 app.UseSwagger();
 app.UseSwaggerUI();
 
@@ -64,3 +70,4 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+

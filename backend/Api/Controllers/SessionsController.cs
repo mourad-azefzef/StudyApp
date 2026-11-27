@@ -13,7 +13,7 @@ namespace Api.Controllers;
 [Route("api/sessions")]
 public class SessionsController : ControllerBase
 {
-    private const int MaxSessionSeconds = 12 * 3600; // RG03 : plafond 12 h
+    private const int MaxSessionSeconds = 6 * 3600; // RG03 : plafond 6 h
 
     private readonly AppDbContext _db;
     public SessionsController(AppDbContext db) => _db = db;
@@ -157,3 +157,4 @@ public class SessionsController : ControllerBase
         return Ok(list.Select(s => ToResponse(s, now)).ToList());
     }
 }
+

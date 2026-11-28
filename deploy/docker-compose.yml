@@ -1,3 +1,4 @@
+﻿name: studyapp
 services:
   db:
     image: postgres:16
@@ -47,3 +48,4 @@ services:
 volumes:
   pgdata:
   uploads:
+

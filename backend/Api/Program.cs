@@ -9,7 +9,7 @@ using Microsoft.OpenApi.Models;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<AppDbContext>(o =>
-    o.UseNpgsql("Host=localhost;Database=study;Username=study;Password=study_dev"));
+    o.UseNpgsql(builder.Configuration.GetConnectionString("Default") ?? "Host=localhost;Database=study;Username=study;Password=study_dev"));
 
 builder.Services.AddScoped<TokenService>();
 builder.Services.AddScoped<ProgressService>();
@@ -59,7 +59,9 @@ var app = builder.Build();
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
-    await ProgressService.SeedAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    var migDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await migDb.Database.MigrateAsync();
+    await ProgressService.SeedAsync(migDb);
 }
 
 app.UseSwagger();
@@ -70,4 +72,5 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
 

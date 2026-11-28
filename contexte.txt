@@ -1,0 +1,1426 @@
+﻿
+===== backend\Api\Program.cs =====
+using System.Text;
+using Api.Data;
+using Api.Services;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi.Models;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddDbContext<AppDbContext>(o =>
+    o.UseNpgsql("Host=localhost;Database=study;Username=study;Password=study_dev"));
+
+builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<ProgressService>();
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(c =>
+{
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header
+    });
+    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    {
+        {
+            new OpenApiSecurityScheme
+            {
+                Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
+            },
+            Array.Empty<string>()
+        }
+    });
+});
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(o =>
+    {
+        o.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = builder.Configuration["Jwt:Issuer"],
+            ValidAudience = builder.Configuration["Jwt:Audience"],
+            IssuerSigningKey = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!))
+        };
+    });
+builder.Services.AddAuthorization();
+
+var app = builder.Build();
+
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    await ProgressService.SeedAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+}
+
+app.UseSwagger();
+app.UseSwaggerUI();
+
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapControllers();
+
+app.Run();
+
+
+
+===== backend\Api\Api.csproj =====
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+  <TargetFramework>net8.0</TargetFramework>
+  <Nullable>enable</Nullable>
+  <ImplicitUsings>enable</ImplicitUsings>
+  <AssemblyName>StudyApp.Api</AssemblyName>
+  <RootNamespace>Api</RootNamespace>
+</PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.11" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.11">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.9.0" />
+  </ItemGroup>
+
+</Project>
+
+
+===== backend\Api\Data\AppDbContext.cs =====
+using Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Data;
+
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+    public DbSet<User> Users => Set<User>();
+    public DbSet<Subject> Subjects => Set<Subject>();
+    public DbSet<StudySession> StudySessions => Set<StudySession>();
+    public DbSet<StudyTask> Tasks => Set<StudyTask>();
+    public DbSet<Challenge> Challenges => Set<Challenge>();
+    public DbSet<ChallengeParticipant> ChallengeParticipants => Set<ChallengeParticipant>();
+    public DbSet<Achievement> Achievements => Set<Achievement>();
+    public DbSet<UserAchievement> UserAchievements => Set<UserAchievement>();
+
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<User>().HasIndex(u => u.Email).IsUnique();
+        b.Entity<User>().HasIndex(u => u.Username).IsUnique();
+        b.Entity<StudySession>().HasIndex(s => s.ClientId).IsUnique();
+        b.Entity<Challenge>().HasIndex(c => c.Code).IsUnique();
+        b.Entity<ChallengeParticipant>().HasIndex(p => new { p.ChallengeId, p.UserId }).IsUnique();
+        b.Entity<Achievement>().HasIndex(a => a.Code).IsUnique();
+        b.Entity<UserAchievement>().HasIndex(u => new { u.UserId, u.AchievementId }).IsUnique();
+    }
+}
+
+
+===== backend\Api\Models\Phase2.cs =====
+namespace Api.Models;
+
+public enum ChallengeType { TimeGoal, SpeedRace, RankingBattle, StreakChallenge }
+
+public class Challenge
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid CreatorId { get; set; }
+    public string Title { get; set; } = "";
+    public ChallengeType Type { get; set; }
+    public DateTime StartAt { get; set; }
+    public DateTime EndAt { get; set; }
+    public DateTime? JoinDeadline { get; set; }
+    public int TargetSeconds { get; set; }
+    public int TargetDays { get; set; }
+    public int DailyMinSeconds { get; set; }
+    public string Code { get; set; } = "";
+    public bool IsPublic { get; set; } = true;
+}
+
+public class ChallengeParticipant
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ChallengeId { get; set; }
+    public Guid UserId { get; set; }
+    public DateTime JoinedAt { get; set; } = DateTime.UtcNow;
+}
+
+public enum AchievementType { SessionCount, TotalSeconds, NightSessions, StreakDays }
+
+public class Achievement
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Code { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public AchievementType Type { get; set; }
+    public int Threshold { get; set; }
+    public int RewardXp { get; set; }
+    public string Icon { get; set; } = "🏅";
+}
+
+public class UserAchievement
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public Guid AchievementId { get; set; }
+    public DateTime UnlockedAt { get; set; } = DateTime.UtcNow;
+}
+
+
+===== backend\Api\Models\User.cs =====
+namespace Api.Models;
+
+public class User
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string FirstName { get; set; } = "";
+    public string LastName { get; set; } = "";
+    public string Username { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public string? PhotoUrl { get; set; }
+    public string? Country { get; set; }
+    public string TimeZoneId { get; set; } = "UTC";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+===== backend\Api\Models\StudySession.cs =====
+namespace Api.Models;
+
+public enum SessionMode { Focus, Pomodoro, Stopwatch }
+public enum SessionStatus { Running, Paused, Completed, Rejected }
+
+public class StudySession
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public Guid? SubjectId { get; set; }
+    public Guid? TaskId { get; set; }
+    public SessionMode Mode { get; set; }
+    public SessionStatus Status { get; set; }
+    public DateTime StartedAt { get; set; }
+    public DateTime? EndedAt { get; set; }
+    public int? TargetSeconds { get; set; }
+    public int TotalPausedSeconds { get; set; }
+    public DateTime? LastPausedAt { get; set; }
+    public Guid ClientId { get; set; }
+}
+
+===== backend\Api\Controllers\SessionsController.cs =====
+using System.Security.Claims;
+using Api.Data;
+using Api.Dtos;
+using Api.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/sessions")]
+public class SessionsController : ControllerBase
+{
+    private const int MaxSessionSeconds = 6 * 3600; // RG03 : plafond 6 h
+
+    private readonly AppDbContext _db;
+    public SessionsController(AppDbContext db) => _db = db;
+
+    private Guid CurrentUserId =>
+        Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+    // Temps d'étude effectif en secondes (RG02 : calculé côté serveur)
+    private static int Elapsed(StudySession s, DateTime now)
+    {
+        var end = s.EndedAt ?? now;
+        var paused = s.TotalPausedSeconds;
+        if (s.Status == SessionStatus.Paused && s.LastPausedAt.HasValue)
+            end = s.LastPausedAt.Value;
+        var seconds = (int)(end - s.StartedAt).TotalSeconds - paused;
+        return Math.Max(0, seconds);
+    }
+
+    private static SessionResponse ToResponse(StudySession s, DateTime now) => new()
+    {
+        Id = s.Id,
+        Mode = s.Mode,
+        Status = s.Status,
+        SubjectId = s.SubjectId,
+        TaskId = s.TaskId,
+        StartedAt = s.StartedAt,
+        EndedAt = s.EndedAt,
+        TargetSeconds = s.TargetSeconds,
+        ElapsedSeconds = Elapsed(s, now)
+    };
+
+    private Task<StudySession?> ActiveSession() =>
+        _db.StudySessions.FirstOrDefaultAsync(s =>
+            s.UserId == CurrentUserId &&
+            (s.Status == SessionStatus.Running || s.Status == SessionStatus.Paused));
+
+    [HttpPost("start")]
+    public async Task<ActionResult<SessionResponse>> Start(StartSessionRequest req)
+    {
+        var now = DateTime.UtcNow;
+
+        // Idempotence : même ClientId = même séance, pas de double comptage
+        var existing = await _db.StudySessions
+            .FirstOrDefaultAsync(s => s.ClientId == req.ClientId && s.UserId == CurrentUserId);
+        if (existing is not null) return Ok(ToResponse(existing, now));
+
+        // RG03 : pas deux séances simultanées
+        if (await ActiveSession() is not null)
+            return Conflict(new { message = "Une séance est déjà en cours." });
+
+        var s = new StudySession
+        {
+            UserId = CurrentUserId,
+            SubjectId = req.SubjectId,
+            TaskId = req.TaskId,
+            Mode = req.Mode,
+            Status = SessionStatus.Running,
+            StartedAt = now,
+            TargetSeconds = req.TargetSeconds,
+            ClientId = req.ClientId
+        };
+        _db.StudySessions.Add(s);
+        await _db.SaveChangesAsync();
+        return Ok(ToResponse(s, now));
+    }
+
+    [HttpPost("pause")]
+    public async Task<ActionResult<SessionResponse>> Pause()
+    {
+        var now = DateTime.UtcNow;
+        var s = await ActiveSession();
+        if (s is null) return NotFound(new { message = "Aucune séance en cours." });
+        if (s.Status == SessionStatus.Paused) return Ok(ToResponse(s, now));
+
+        s.Status = SessionStatus.Paused;
+        s.LastPausedAt = now;
+        await _db.SaveChangesAsync();
+        return Ok(ToResponse(s, now));
+    }
+
+    [HttpPost("resume")]
+    public async Task<ActionResult<SessionResponse>> Resume()
+    {
+        var now = DateTime.UtcNow;
+        var s = await ActiveSession();
+        if (s is null) return NotFound(new { message = "Aucune séance en cours." });
+        if (s.Status == SessionStatus.Running) return Ok(ToResponse(s, now));
+
+        if (s.LastPausedAt.HasValue)
+            s.TotalPausedSeconds += (int)(now - s.LastPausedAt.Value).TotalSeconds;
+        s.LastPausedAt = null;
+        s.Status = SessionStatus.Running;
+        await _db.SaveChangesAsync();
+        return Ok(ToResponse(s, now));
+    }
+
+    [HttpPost("stop")]
+    public async Task<ActionResult<SessionResponse>> Stop()
+    {
+        var now = DateTime.UtcNow;
+        var s = await ActiveSession();
+        if (s is null) return NotFound(new { message = "Aucune séance en cours." });
+
+        // Si on arrête pendant une pause, on clôt la pause
+        if (s.Status == SessionStatus.Paused && s.LastPausedAt.HasValue)
+        {
+            s.TotalPausedSeconds += (int)(now - s.LastPausedAt.Value).TotalSeconds;
+            s.LastPausedAt = null;
+        }
+        s.EndedAt = now;
+
+        var seconds = Elapsed(s, now);
+        // RG01/RG03 : séance invalide si durée nulle ou irréaliste
+        s.Status = (seconds <= 0 || seconds > MaxSessionSeconds)
+            ? SessionStatus.Rejected
+            : SessionStatus.Completed;
+
+        await _db.SaveChangesAsync();
+        return Ok(ToResponse(s, now));
+    }
+
+    [HttpGet("active")]
+    public async Task<ActionResult<SessionResponse>> Active()
+    {
+        var s = await ActiveSession();
+        if (s is null) return NotFound();
+        return Ok(ToResponse(s, DateTime.UtcNow));
+    }
+
+    [HttpGet("history")]
+    public async Task<ActionResult<List<SessionResponse>>> History([FromQuery] int take = 50)
+    {
+        take = Math.Clamp(take, 1, 200);
+        var now = DateTime.UtcNow;
+        var list = await _db.StudySessions
+            .Where(s => s.UserId == CurrentUserId &&
+                        (s.Status == SessionStatus.Completed || s.Status == SessionStatus.Rejected))
+            .OrderByDescending(s => s.StartedAt)
+            .Take(take)
+            .ToListAsync();
+        return Ok(list.Select(s => ToResponse(s, now)).ToList());
+    }
+}
+
+
+
+===== backend\Api\Controllers\StatisticsController.cs =====
+using System.Security.Claims;
+using Api.Data;
+using Api.Dtos;
+using Api.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/statistics")]
+public class StatisticsController : ControllerBase
+{
+    // Seuil minimum quotidien pour maintenir une série (RG05) : 10 minutes
+    private const int StreakMinSeconds = 10 * 60;
+
+    private readonly AppDbContext _db;
+    public StatisticsController(AppDbContext db) => _db = db;
+
+    private Guid Uid => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+    [HttpGet("dashboard")]
+    public async Task<ActionResult<DashboardResponse>> Dashboard()
+    {
+        var user = await _db.Users.FindAsync(Uid);
+        if (user is null) return NotFound();
+
+        TimeZoneInfo tz;
+        try { tz = TimeZoneInfo.FindSystemTimeZoneById(user.TimeZoneId); }
+        catch { tz = TimeZoneInfo.Utc; }
+
+        // RG04 : uniquement les séances validées (Completed)
+        var sessions = await _db.StudySessions
+            .Where(s => s.UserId == Uid && s.Status == SessionStatus.Completed && s.EndedAt != null)
+            .ToListAsync();
+
+        var items = sessions.Select(s => new
+        {
+            s.SubjectId,
+            Seconds = Math.Max(0, (int)(s.EndedAt!.Value - s.StartedAt).TotalSeconds - s.TotalPausedSeconds),
+            Day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+                DateTime.SpecifyKind(s.StartedAt, DateTimeKind.Utc), tz))
+        }).ToList();
+
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz));
+        var weekStart = today.AddDays(-(((int)today.DayOfWeek + 6) % 7)); // lundi
+        var monthStart = new DateOnly(today.Year, today.Month, 1);
+
+        var perDay = items.GroupBy(i => i.Day).ToDictionary(g => g.Key, g => g.Sum(x => x.Seconds));
+
+        // RG05 : série de jours consécutifs avec au moins le seuil minimum
+        int streak = 0;
+        var d = perDay.GetValueOrDefault(today) >= StreakMinSeconds ? today : today.AddDays(-1);
+        while (perDay.GetValueOrDefault(d) >= StreakMinSeconds) { streak++; d = d.AddDays(-1); }
+
+        var names = await _db.Subjects.Where(s => s.UserId == Uid)
+            .ToDictionaryAsync(s => s.Id, s => s.Name);
+
+        var res = new DashboardResponse
+        {
+            TotalSeconds = items.Sum(i => i.Seconds),
+            TodaySeconds = items.Where(i => i.Day == today).Sum(i => i.Seconds),
+            WeekSeconds = items.Where(i => i.Day >= weekStart).Sum(i => i.Seconds),
+            MonthSeconds = items.Where(i => i.Day >= monthStart).Sum(i => i.Seconds),
+            SessionCount = items.Count,
+            AverageSessionSeconds = items.Count == 0 ? 0 : items.Sum(i => i.Seconds) / items.Count,
+            CurrentStreakDays = streak,
+            Last7Days = Enumerable.Range(0, 7).Select(n => today.AddDays(-6 + n))
+                .Select(day => new DayStat { Date = day, Seconds = perDay.GetValueOrDefault(day) }).ToList(),
+            BySubject = items.GroupBy(i => i.SubjectId)
+                .Select(g => new SubjectStat
+                {
+                    SubjectId = g.Key,
+                    Name = g.Key.HasValue && names.TryGetValue(g.Key.Value, out var n) ? n : "Sans matière",
+                    Seconds = g.Sum(x => x.Seconds)
+                }).OrderByDescending(x => x.Seconds).ToList()
+        };
+        return Ok(res);
+    }
+}
+
+
+===== backend\Api\Services\ProgressService.cs =====
+using Api.Data;
+using Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Api.Services;
+
+public class ProgressService
+{
+    private readonly AppDbContext _db;
+    public ProgressService(AppDbContext db) => _db = db;
+
+    // Durée utile d'une séance validée (RG02 : calcul serveur)
+    public static int Seconds(StudySession s) =>
+        s.EndedAt is null ? 0
+            : Math.Max(0, (int)(s.EndedAt.Value - s.StartedAt).TotalSeconds - s.TotalPausedSeconds);
+
+    public static TimeZoneInfo Tz(string? id)
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById(id ?? "UTC"); }
+        catch { return TimeZoneInfo.Utc; }
+    }
+
+    public static DateTime Local(DateTime utc, TimeZoneInfo tz) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz);
+
+    // RG05 : plus longue série de jours consécutifs >= seuil
+    public static int BestStreak(Dictionary<DateOnly, int> perDay, int minSeconds)
+    {
+        int best = 0, cur = 0;
+        DateOnly? prev = null;
+        foreach (var d in perDay.Where(x => x.Value >= minSeconds).Select(x => x.Key).OrderBy(x => x))
+        {
+            cur = prev.HasValue && d.DayNumber - prev.Value.DayNumber == 1 ? cur + 1 : 1;
+            best = Math.Max(best, cur);
+            prev = d;
+        }
+        return best;
+    }
+
+    // Badges configurables : ce sont des lignes de la table Achievements
+    public static async Task SeedAsync(AppDbContext db)
+    {
+        if (await db.Achievements.AnyAsync()) return;
+        db.Achievements.AddRange(
+            new Achievement { Code = "first_step", Name = "First Step", Description = "Terminer ta première séance", Type = AchievementType.SessionCount, Threshold = 1, RewardXp = 50, Icon = "👣" },
+            new Achievement { Code = "focus_master", Name = "Focus Master", Description = "Cumuler 10 heures d'étude", Type = AchievementType.TotalSeconds, Threshold = 10 * 3600, RewardXp = 200, Icon = "🎯" },
+            new Achievement { Code = "night_owl", Name = "Night Owl", Description = "5 séances nocturnes (22h-5h)", Type = AchievementType.NightSessions, Threshold = 5, RewardXp = 150, Icon = "🦉" },
+            new Achievement { Code = "consistency", Name = "Consistency", Description = "7 jours consécutifs (10 min/jour)", Type = AchievementType.StreakDays, Threshold = 7, RewardXp = 300, Icon = "🔥" },
+            new Achievement { Code = "study_champion", Name = "Study Champion", Description = "Cumuler 100 heures d'étude", Type = AchievementType.TotalSeconds, Threshold = 100 * 3600, RewardXp = 1000, Icon = "🏆" });
+        await db.SaveChangesAsync();
+    }
+
+    // Attribue automatiquement les badges mérités ; renvoie les nouveaux
+    public async Task<List<Achievement>> EvaluateAsync(Guid uid)
+    {
+        var fresh = new List<Achievement>();
+        var user = await _db.Users.FindAsync(uid);
+        if (user is null) return fresh;
+        var tz = Tz(user.TimeZoneId);
+
+        var sessions = await _db.StudySessions
+            .Where(s => s.UserId == uid && s.Status == SessionStatus.Completed && s.EndedAt != null)
+            .ToListAsync();
+
+        var total = sessions.Sum(s => Seconds(s));
+        var night = sessions.Count(s => { var h = Local(s.StartedAt, tz).Hour; return h >= 22 || h < 5; });
+        var perDay = sessions
+            .GroupBy(s => DateOnly.FromDateTime(Local(s.StartedAt, tz)))
+            .ToDictionary(g => g.Key, g => g.Sum(s => Seconds(s)));
+        var best = BestStreak(perDay, 600);
+
+        var owned = await _db.UserAchievements.Where(u => u.UserId == uid)
+            .Select(u => u.AchievementId).ToListAsync();
+
+        foreach (var a in await _db.Achievements.ToListAsync())
+        {
+            if (owned.Contains(a.Id)) continue;
+            var value = a.Type switch
+            {
+                AchievementType.SessionCount => sessions.Count,
+                AchievementType.TotalSeconds => total,
+                AchievementType.NightSessions => night,
+                AchievementType.StreakDays => best,
+                _ => 0
+            };
+            if (value >= a.Threshold)
+            {
+                _db.UserAchievements.Add(new UserAchievement { UserId = uid, AchievementId = a.Id });
+                fresh.Add(a);
+            }
+        }
+        if (fresh.Count > 0) await _db.SaveChangesAsync();
+        return fresh;
+    }
+}
+
+
+===== backend\Api\appsettings.json =====
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*",
+  "Jwt": {
+    "Key": "change-me-super-secret-key-at-least-32-characters-long",
+    "Issuer": "StudyApp",
+    "Audience": "StudyAppClients",
+    "ExpiresMinutes": 1440
+  }
+}
+
+
+===== mobile\pubspec.yaml =====
+name: study_app
+description: "A new Flutter project."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+  dio: ^5.11.1
+  flutter_secure_storage: ^11.2.0
+  table_calendar: ^3.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
+  uses-material-design: true
+
+  # To add assets to your application, add an assets section, like this:
+  # assets:
+  #   - images/a_dot_burr.jpeg
+  #   - images/a_dot_ham.jpeg
+
+  # An image asset can refer to one or more resolution-specific "variants", see
+  # https://flutter.dev/to/resolution-aware-images
+
+  # For details regarding adding assets from package dependencies, see
+  # https://flutter.dev/to/asset-from-package
+
+  # To add custom fonts to your application, add a fonts section here,
+  # in this "flutter" section. Each entry in this list should have a
+  # "family" key with the font family name, and a "fonts" key with a
+  # list giving the asset and other descriptors for the font. For
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts from package dependencies,
+  # see https://flutter.dev/to/font-from-package
+
+
+===== mobile\lib\main.dart =====
+import 'package:flutter/material.dart';
+import 'screens/login_screen.dart';
+import 'screens/main_shell.dart';
+import 'services/api_service.dart';
+import 'theme.dart';
+
+void main() => runApp(const StudyApp());
+
+class StudyApp extends StatelessWidget {
+  const StudyApp({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'StudyApp',
+      debugShowCheckedModeBanner: false,
+      theme: buildTheme(Brightness.light),
+      darkTheme: buildTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
+      home: FutureBuilder<bool>(
+        future: ApiService.instance.hasToken(),
+        builder: (c, snap) {
+          if (!snap.hasData) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          return snap.data! ? const MainShell() : const LoginScreen();
+        },
+      ),
+    );
+  }
+}
+
+
+===== mobile\lib\theme.dart =====
+import 'package:flutter/material.dart';
+
+const kPrimary = Color(0xFF6C5CE7);
+const kAccent = Color(0xFF00CEC9);
+const kGradient = LinearGradient(
+  colors: [kPrimary, Color(0xFF8E7DFF), kAccent],
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+);
+
+ThemeData buildTheme(Brightness b) {
+  final dark = b == Brightness.dark;
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(seedColor: kPrimary, brightness: b),
+    scaffoldBackgroundColor:
+        dark ? const Color(0xFF0E0F1E) : const Color(0xFFF5F4FF),
+    appBarTheme: const AppBarTheme(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0),
+    navigationBarTheme: NavigationBarThemeData(
+      height: 68,
+      backgroundColor: dark ? const Color(0xFF16172B) : Colors.white,
+      indicatorColor: kPrimary.withValues(alpha: 0.18),
+    ),
+  );
+}
+
+class AppCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsets padding;
+  const AppCard(
+      {super.key, required this.child, this.padding = const EdgeInsets.all(18)});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF181A30) : Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? 0.3 : 0.06),
+              blurRadius: 24,
+              offset: const Offset(0, 8)),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
+class GradientButton extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onPressed;
+  final bool loading;
+  const GradientButton(
+      {super.key,
+      required this.label,
+      this.icon,
+      this.onPressed,
+      this.loading = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null && !loading;
+    return Opacity(
+      opacity: enabled ? 1 : 0.6,
+      child: Material(
+        color: Colors.transparent,
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: kGradient,
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: [
+              BoxShadow(
+                  color: kPrimary.withValues(alpha: 0.35),
+                  blurRadius: 18,
+                  offset: const Offset(0, 8)),
+            ],
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: enabled ? onPressed : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (loading)
+                    const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white))
+                  else ...[
+                    if (icon != null) Icon(icon, color: Colors.white),
+                    if (icon != null) const SizedBox(width: 8),
+                    Text(label,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+InputDecoration fieldDeco(BuildContext context, String label, IconData icon) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return InputDecoration(
+    labelText: label,
+    prefixIcon: Icon(icon),
+    filled: true,
+    fillColor: dark ? const Color(0xFF1E2038) : const Color(0xFFF1F0FB),
+    border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+  );
+}
+
+class AuthHeader extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  const AuthHeader({super.key, required this.title, required this.subtitle});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(28, 70, 28, 40),
+      decoration: const BoxDecoration(
+        gradient: kGradient,
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(40)),
+      ),
+      child: Column(children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.2),
+              shape: BoxShape.circle),
+          child: const Icon(Icons.hourglass_top_rounded,
+              size: 44, color: Colors.white),
+        ),
+        const SizedBox(height: 16),
+        Text(title,
+            style: const TextStyle(
+                color: Colors.white, fontSize: 30, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 6),
+        Text(subtitle, style: const TextStyle(color: Colors.white70)),
+      ]),
+    );
+  }
+}
+
+
+===== mobile\lib\screens\main_shell.dart =====
+import 'package:flutter/material.dart';
+import 'challenges_screen.dart';
+import 'history_screen.dart';
+import 'home_screen.dart';
+import 'planner_screen.dart';
+import 'profile_screen.dart';
+
+class MainShell extends StatefulWidget {
+  const MainShell({super.key});
+  @override
+  State<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<MainShell> {
+  int _index = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    // Pages reconstruites à chaque changement d'onglet : données toujours à jour (RG02)
+    final pages = const [
+      HomeScreen(),
+      ChallengesScreen(),
+      PlannerScreen(),
+      HistoryScreen(),
+      ProfileScreen(),
+    ];
+    return Scaffold(
+      body: SafeArea(child: pages[_index]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.timer_outlined), selectedIcon: Icon(Icons.timer), label: 'Étudier'),
+          NavigationDestination(icon: Icon(Icons.emoji_events_outlined), selectedIcon: Icon(Icons.emoji_events), label: 'Défis'),
+          NavigationDestination(icon: Icon(Icons.event_note_outlined), selectedIcon: Icon(Icons.event_note), label: 'Planning'),
+          NavigationDestination(icon: Icon(Icons.bar_chart_outlined), selectedIcon: Icon(Icons.bar_chart), label: 'Stats'),
+          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Profil'),
+        ],
+      ),
+    );
+  }
+}
+
+
+===== mobile\lib\services\api_service.dart =====
+import 'package:dio/dio.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+// 10.0.2.2 = ton PC vu depuis l'émulateur Android
+const String apiBase = 'http://10.0.2.2:5114';
+
+class ApiService {
+  static final ApiService instance = ApiService._();
+  ApiService._();
+
+  final _storage = const FlutterSecureStorage();
+  final Dio _dio = Dio(BaseOptions(
+    baseUrl: apiBase,
+    connectTimeout: const Duration(seconds: 8),
+    receiveTimeout: const Duration(seconds: 8),
+  ));
+
+  Future<void> _auth() async {
+    final token = await _storage.read(key: 'token');
+    _dio.options.headers['Authorization'] = token == null ? null : 'Bearer $token';
+  }
+
+  Future<bool> hasToken() async => (await _storage.read(key: 'token')) != null;
+  Future<void> logout() => _storage.delete(key: 'token');
+
+  // Message d'erreur lisible pour l'interface
+  String errMsg(Object e, [String fallback = 'Action impossible.']) {
+    if (e is DioException) {
+      final d = e.response?.data;
+      if (d is Map && d['message'] != null) return d['message'].toString();
+      if (e.response?.statusCode == 400) return 'Vérifie les champs saisis.';
+    }
+    return fallback;
+  }
+
+  Future<dynamic> _get(String path, {Map<String, dynamic>? q}) async {
+    await _auth();
+    return (await _dio.get(path, queryParameters: q)).data;
+  }
+
+  Future<dynamic> _send(String path, [Object? data]) async {
+    await _auth();
+    return (await _dio.post(path, data: data)).data;
+  }
+
+  Future<Map<String, dynamic>> _postMap(String path, [Object? data]) async =>
+      Map<String, dynamic>.from(await _send(path, data));
+
+  Future<String?> login(String email, String password) async {
+    try {
+      final r = await _dio.post('/api/auth/login', data: {'email': email, 'password': password});
+      await _storage.write(key: 'token', value: r.data['token']);
+      return null;
+    } catch (e) {
+      return errMsg(e, 'Connexion impossible au serveur.');
+    }
+  }
+
+  Future<String?> register(Map<String, dynamic> body) async {
+    try {
+      final r = await _dio.post('/api/auth/register', data: body);
+      await _storage.write(key: 'token', value: r.data['token']);
+      return null;
+    } catch (e) {
+      return errMsg(e, 'Inscription impossible.');
+    }
+  }
+
+  Future<Map<String, dynamic>> profile() async =>
+      Map<String, dynamic>.from(await _get('/api/users/profile'));
+
+  Future<Map<String, dynamic>?> activeSession() async {
+    try {
+      return Map<String, dynamic>.from(await _get('/api/sessions/active'));
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> start(int mode, {String? subjectId, int? targetSeconds, String? taskId}) =>
+      _postMap('/api/sessions/start',
+          {'mode': mode, 'subjectId': subjectId, 'targetSeconds': targetSeconds, 'taskId': taskId});
+  Future<Map<String, dynamic>> pause() => _postMap('/api/sessions/pause');
+  Future<Map<String, dynamic>> resume() => _postMap('/api/sessions/resume');
+  Future<Map<String, dynamic>> stop() => _postMap('/api/sessions/stop');
+
+  Future<List<dynamic>> history() async =>
+      List<dynamic>.from(await _get('/api/sessions/history', q: {'take': 100}));
+
+  Future<Map<String, dynamic>> dashboard() async =>
+      Map<String, dynamic>.from(await _get('/api/statistics/dashboard'));
+
+  Future<List<dynamic>> subjects() async => List<dynamic>.from(await _get('/api/subjects'));
+  Future<Map<String, dynamic>> addSubject(String name) =>
+      _postMap('/api/subjects', {'name': name});
+
+  // ---- Phase 2 ----
+  Future<List<dynamic>> challenges() async => List<dynamic>.from(await _get('/api/challenges'));
+  Future<Map<String, dynamic>> createChallenge(Map<String, dynamic> body) =>
+      _postMap('/api/challenges', body);
+  Future<Map<String, dynamic>> joinChallenge(String id) => _postMap('/api/challenges/$id/join');
+  Future<Map<String, dynamic>> joinByCode(String code) =>
+      _postMap('/api/challenges/join-by-code', {'code': code});
+  Future<Map<String, dynamic>> ranking(String id) async =>
+      Map<String, dynamic>.from(await _get('/api/challenges/$id/ranking'));
+  Future<List<dynamic>> weekly() async =>
+      List<dynamic>.from(await _get('/api/leaderboard/weekly'));
+  Future<Map<String, dynamic>> progress() async =>
+      Map<String, dynamic>.from(await _get('/api/progress'));
+  // ---- Planificateur ----
+  Future<List<dynamic>> tasks() async => List<dynamic>.from(await _get('/api/tasks'));
+  Future<Map<String, dynamic>> addTask(Map<String, dynamic> body) =>
+      _postMap('/api/tasks', body);
+  Future<Map<String, dynamic>> updateTask(String id, Map<String, dynamic> body) async {
+    await _auth();
+    return Map<String, dynamic>.from((await _dio.put('/api/tasks/$id', data: body)).data);
+  }
+  Future<Map<String, dynamic>> completeTask(String id) =>
+      _postMap('/api/tasks/$id/complete');
+  Future<void> deleteTask(String id) async {
+    await _auth();
+    await _dio.delete('/api/tasks/$id');
+  }
+}
+
+
+
+
+===== mobile\lib\screens\home_screen.dart =====
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../services/api_service.dart';
+import '../theme.dart';
+import '../utils.dart';
+
+class _Phase {
+  final String label;
+  final bool isBreak;
+  final int length;
+  final int done;
+  final String key;
+  _Phase(this.label, this.isBreak, this.length, this.done, this.key);
+}
+
+// 4 x (25 min travail + 5 min pause), la 4e pause dure 15 min
+_Phase pomodoroPhase(int e) {
+  const work = 25 * 60, shortB = 5 * 60, longB = 15 * 60;
+  const cycle = 4 * work + 3 * shortB + longB;
+  final turn = e ~/ cycle;
+  var t = e % cycle;
+  for (var i = 0; i < 4; i++) {
+    if (t < work) return _Phase('Travail ${i + 1}/4', false, work, t, '$turn-$i-w');
+    t -= work;
+    final b = i == 3 ? longB : shortB;
+    if (t < b) return _Phase(i == 3 ? 'Longue pause' : 'Pause', true, b, t, '$turn-$i-b');
+    t -= b;
+  }
+  return _Phase('Travail 1/4', false, work, 0, '${turn + 1}-0-w');
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final _api = ApiService.instance;
+  Map<String, dynamic>? _session;
+  Map<String, dynamic>? _stats;
+  List<dynamic> _subjects = [];
+  List<dynamic> _tasks = [];
+  String? _taskId;
+  String _name = '';
+  String? _subjectId;
+  Timer? _ticker;
+  DateTime _syncedAt = DateTime.now();
+  int _baseElapsed = 0;
+  int _display = 0;
+  int _mode = 0;
+  String? _phaseKey;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final s = await _api.activeSession();
+      final st = await _api.dashboard();
+      final subs = await _api.subjects();
+      final tk = await _api.tasks();
+      final p = await _api.profile();
+      _apply(s);
+      if (!mounted) return;
+      setState(() {
+        _stats = st;
+        _subjects = subs;
+        _tasks = tk.where((t) => t['isDone'] != true).toList();
+        _name = (p['firstName'] ?? '').toString();
+        _error = null;
+        if (s != null && s['subjectId'] != null) _subjectId = s['subjectId'];
+        if (s != null) _taskId = s['taskId'];
+        if (s != null) _mode = s['mode'] as int;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Serveur injoignable. Tire pour réessayer.');
+    }
+  }
+
+  void _apply(Map<String, dynamic>? s) {
+    _session = s;
+    _baseElapsed = (s?['elapsedSeconds'] ?? 0) as int;
+    _syncedAt = DateTime.now();
+    _display = _baseElapsed;
+    _phaseKey = (s != null && s['mode'] == 1) ? pomodoroPhase(_baseElapsed).key : null;
+    if (mounted) setState(() {});
+  }
+
+  void _tick() {
+    if (_session != null && _session!['status'] == 0) {
+      final extra = DateTime.now().difference(_syncedAt).inSeconds;
+      setState(() => _display = _baseElapsed + extra);
+      if (_mode == 1) {
+        final p = pomodoroPhase(_display);
+        if (_phaseKey != null && p.key != _phaseKey) {
+          HapticFeedback.heavyImpact();
+          SystemSound.play(SystemSoundType.alert);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(p.isBreak ? '☕ Pause ! Respire un peu.' : '🔥 Au travail !')));
+        }
+        _phaseKey = p.key;
+      }
+    }
+  }
+
+  Future<void> _checkBadges() async {
+    try {
+      final p = await _api.progress();
+      final fresh = p['newlyUnlocked'] as List;
+      if (fresh.isNotEmpty && mounted) {
+        final txt = fresh.map((b) => '${b['icon']} ${b['name']} (+${b['rewardXp']} XP)').join('  ');
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            duration: const Duration(seconds: 5), content: Text('Nouveau badge : $txt')));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _run(Future<Map<String, dynamic>> Function() action, {bool finished = false}) async {
+    try {
+      final s = await action();
+      if (finished) {
+        _apply(null);
+        final st = await _api.dashboard();
+        if (mounted) setState(() { _stats = st; _display = 0; _taskId = null; });
+        _checkBadges();
+      } else {
+        _apply(s);
+      }
+      if (mounted) setState(() => _error = null);
+    } catch (e) {
+      if (mounted) setState(() => _error = _api.errMsg(e, 'Action impossible (serveur ?).'));
+    }
+  }
+
+  Future<void> _addSubject() async {
+    final c = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nouvelle matière'),
+        content: TextField(controller: c, autofocus: true, decoration: const InputDecoration(hintText: 'Ex : Mathématiques')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Ajouter')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    try {
+      final s = await _api.addSubject(name);
+      final subs = await _api.subjects();
+      if (mounted) setState(() { _subjects = subs; _subjectId = s['id']; });
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Matière impossible (existe déjà ?).');
+    }
+  }
+
+  double _progress() {
+    if (_session != null && _mode == 1) {
+      final p = pomodoroPhase(_display);
+      return p.done / p.length;
+    }
+    return (_display % 3600) / 3600;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final running = _session != null && _session!['status'] == 0;
+    final paused = _session != null && _session!['status'] == 1;
+    final active = running || paused;
+    final pomo = active && _mode == 1;
+    final ph = pomo ? pomodoroPhase(_display) : null;
+    final shown = pomo ? ph!.length - ph.done : _display;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final statusText = !active
+        ? 'Prêt'
+        : paused
+            ? 'En pause'
+            : pomo
+                ? ph!.label
+                : 'En étude';
+    final statusColor = paused ? Colors.orangeAccent : (pomo && ph!.isBreak ? Colors.lightGreenAccent : kAccent);
+
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 24), children: [
+        Text(_name.isEmpty ? 'Bonjour 👋' : 'Bonjour $_name 👋',
+            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        Text(active ? (running ? 'Concentre-toi, tu y es presque.' : 'Séance en pause.') : 'Prêt à étudier ?',
+            style: TextStyle(color: dark ? Colors.white60 : Colors.black54)),
+        if (_error != null)
+          Padding(padding: const EdgeInsets.only(top: 8),
+              child: Text(_error!, style: const TextStyle(color: Colors.redAccent))),
+        const SizedBox(height: 20),
+        AppCard(
+          padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+          child: Column(children: [
+            SizedBox(
+              width: 260, height: 260,
+              child: Stack(alignment: Alignment.center, children: [
+                TweenAnimationBuilder<double>(
+                  tween: Tween(end: _progress().clamp(0.0, 1.0)),
+                  duration: const Duration(milliseconds: 600),
+                  builder: (_, v, __) => CustomPaint(
+                    size: const Size(260, 260),
+                    painter: _RingPainter(v, dark ? const Color(0x336C5CE7) : const Color(0x226C5CE7)),
+                  ),
+                ),
+                Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text(clock(shown), style: const TextStyle(fontSize: 42, fontWeight: FontWeight.w800, letterSpacing: 1)),
+                  const SizedBox(height: 4),
+                  Text(statusText, style: TextStyle(color: statusColor, fontWeight: FontWeight.w600)),
+                ]),
+              ]),
+            ),
+            const SizedBox(height: 20),
+            if (!active) SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Focus')),
+                ButtonSegment(value: 1, label: Text('Pomodoro')),
+                ButtonSegment(value: 2, label: Text('Chrono')),
+              ],
+              selected: {_mode},
+              onSelectionChanged: (v) => setState(() => _mode = v.first),
+            ),
+            if (!active && _mode == 1)
+              const Padding(padding: EdgeInsets.only(top: 8),
+                  child: Text('25 min travail / 5 min pause, longue pause après 4 cycles', style: TextStyle(fontSize: 12))),
+            const SizedBox(height: 18),
+            if (!active) Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
+              for (final s in _subjects)
+                ChoiceChip(
+                  label: Text(s['name']),
+                  selected: _subjectId == s['id'],
+                  onSelected: (_) => setState(() => _subjectId = _subjectId == s['id'] ? null : s['id']),
+                ),
+              ActionChip(avatar: const Icon(Icons.add, size: 18), label: const Text('Matière'), onPressed: _addSubject),
+            ]),
+            if (!active && _tasks.isNotEmpty) Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: DropdownButtonFormField<String?>(
+                value: _taskId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                    labelText: 'Tâche (optionnel)', prefixIcon: Icon(Icons.checklist)),
+                items: [
+                  const DropdownMenuItem<String?>(value: null, child: Text('Aucune')),
+                  for (final t in _tasks)
+                    DropdownMenuItem<String?>(
+                        value: t['id'].toString(),
+                        child: Text(t['title'].toString(), overflow: TextOverflow.ellipsis)),
+                ],
+                onChanged: (v) => setState(() => _taskId = v),
+              ),
+            ),
+            if (active && _taskId != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Chip(
+                  avatar: const Icon(Icons.checklist, size: 18),
+                  label: Text(_tasks.firstWhere((t) => t['id'].toString() == _taskId,
+                      orElse: () => {'title': 'Tâche'})['title'].toString()),
+                ),
+              ),
+            if (active && _subjectId != null)
+              Chip(avatar: const Icon(Icons.menu_book, size: 18),
+                  label: Text(_subjects.firstWhere((s) => s['id'] == _subjectId, orElse: () => {'name': 'Matière'})['name'])),
+            const SizedBox(height: 22),
+            if (!active) SizedBox(width: double.infinity,
+                child: GradientButton(label: 'Démarrer', icon: Icons.play_arrow_rounded,
+                    onPressed: () => _run(() => _api.start(_mode, subjectId: _subjectId, taskId: _taskId)))),
+            if (running) SizedBox(width: double.infinity,
+                child: GradientButton(label: 'Pause', icon: Icons.pause_rounded, onPressed: () => _run(_api.pause))),
+            if (paused) SizedBox(width: double.infinity,
+                child: GradientButton(label: 'Reprendre', icon: Icons.play_arrow_rounded, onPressed: () => _run(_api.resume))),
+            if (active) Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: SizedBox(width: double.infinity, child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))),
+                icon: const Icon(Icons.stop_rounded), label: const Text('Terminer la séance'),
+                onPressed: () => _run(_api.stop, finished: true))),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 20),
+        if (_stats != null) Row(children: [
+          Expanded(child: _StatTile(Icons.today, "Aujourd'hui", hm(_stats!['todaySeconds']))),
+          const SizedBox(width: 12),
+          Expanded(child: _StatTile(Icons.date_range, 'Semaine', hm(_stats!['weekSeconds']))),
+          const SizedBox(width: 12),
+          Expanded(child: _StatTile(Icons.local_fire_department, 'Série', '${_stats!['currentStreakDays']} j')),
+        ]),
+      ]),
+    );
+  }
+}
+
+class _StatTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  const _StatTile(this.icon, this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+      child: Column(children: [
+        Icon(icon, color: kPrimary),
+        const SizedBox(height: 8),
+        Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 2),
+        Text(label, style: const TextStyle(fontSize: 12)),
+      ]),
+    );
+  }
+}
+
+class _RingPainter extends CustomPainter {
+  final double progress;
+  final Color track;
+  _RingPainter(this.progress, this.track);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.width / 2 - 14;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+    final base = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 16
+      ..strokeCap = StrokeCap.round
+      ..color = track;
+    canvas.drawCircle(center, radius, base);
+    final arc = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 16
+      ..strokeCap = StrokeCap.round
+      ..shader = const SweepGradient(
+        startAngle: -math.pi / 2,
+        endAngle: 3 * math.pi / 2,
+        colors: [kPrimary, kAccent, kPrimary],
+      ).createShader(rect);
+    canvas.drawArc(rect, -math.pi / 2, 2 * math.pi * progress, false, arc);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RingPainter old) => old.progress != progress || old.track != track;
+}
+
+

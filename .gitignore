@@ -1,5 +1,54 @@
-﻿bin/
+﻿# .NET
+bin/
 obj/
 .vs/
 *.user
+*.suo
+
+# IDE
 .idea/
+.vscode/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+build/
+coverage/
+
+# Android local configuration
+.gradle/
+local.properties
+*.jks
+*.keystore
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.p12
+*.pfx
+
+# Local server certificates (keep Android public CA certificate)
+deploy/nginx/certs/*.crt
+deploy/nginx/certs/*.pem
+
+# Database dumps and temporary SQL exports
+*.sql
+*.sql.gz
+*.dump
+
+# Backups and temporary files
+*.bak
+*.backup
+*.backup-*
+*.before-*
+*.log
+
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini
